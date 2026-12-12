@@ -142,12 +142,15 @@ class App:
     self.jump_dir = 1          # 1: 右向きジャンプ, -1: 左向きジャンプ
     self.jump_origin_x = 0     # ← ★追加：デバッグ時のジャンプ開始基準X座標
     self.jump_origin_y = 0     # ← ★追加：デバッグ時のジャンプ開始基準Y座標
+    self.jump_start_y = 0
+    self.jump_buffered = False # ← ★追加：1回だけ有効な予約ジャンプフラグ
 
     # 14コマそれぞれの移動量 (0〜3:踏ん張り, 4〜7:空中移動, 8〜13:着地硬直)
     # ※数値はデバッグしながらお好みで微調整できます
+
     # --- ジャンプ移動量テーブル ---
-    self.jump_dx = [0, 0, 0, 11, 14, 15, 4, 5, 7, 4, 1, 2, 2, 4]
-    self.jump_dy = [0, 0, 0, 0, -13, -4, 4, 11, 0, 0, 0, 0, 0, 0]
+    self.jump_dx = [0, 0, 0, 12, 11, 8, 8, 5, 8, 4, -1, 1, 0, 0]
+    self.jump_dy = [0, 0, 0, 0, -1, -3, 1, 3, 0, 0, 0, 0, 0, 0]
 
     pyxel.run(self.update, self.draw)
 
@@ -517,7 +520,12 @@ class App:
     is_warp = pyxel.btnp(pyxel.KEY_SPACE) or pyxel.btnp(
         pyxel.GAMEPAD1_BUTTON_A
     )
+
     if is_warp:
+      self.is_jumping = False
+      self.jump_frame = 0
+      self.jump_timer = 0
+      self.jump_buffered = False
       self.state = "WARP_OUT"
       self.dron_frame = 0.0
       self.dron_timer = 0
@@ -622,6 +630,8 @@ class App:
       # --- ★追加：ジャンプ中の14コマ軌道＆アニメーション処理 ---
       if self.is_jumping:
         is_jump_btn = pyxel.btnp(pyxel.KEY_Z) or pyxel.btnp(pyxel.GAMEPAD1_BUTTON_B)
+        if is_jump_btn:
+          self.jump_buffered = True
         any_dir_btn = (
             pyxel.btn(pyxel.KEY_UP) or pyxel.btn(pyxel.KEY_W) or pyxel.btn(pyxel.GAMEPAD1_BUTTON_DPAD_UP)
             or pyxel.btn(pyxel.KEY_DOWN) or pyxel.btn(pyxel.KEY_S) or pyxel.btn(pyxel.GAMEPAD1_BUTTON_DPAD_DOWN)
@@ -629,18 +639,21 @@ class App:
             or pyxel.btn(pyxel.KEY_RIGHT) or pyxel.btn(pyxel.KEY_D) or pyxel.btn(pyxel.GAMEPAD1_BUTTON_DPAD_RIGHT)
         )
 
-        # 9コマ目以降（index 8〜13の着地モーション中）で地面に着いているとき
+# 9コマ目以降（index 8〜13の着地モーション中）で地面に着いているとき
         if self.jump_frame >= 8:
           on_floor = (
-              (self.y + 2 > 208 - self.height)
-              or self.check_tile_collision(self.x, self.y + 2, self.SOLID_TILES)
+              (self.y + 1 > 208 - self.height)
+              or self.check_tile_collision(self.x, self.y + 1, self.SOLID_TILES)
               or self.check_tile_collision(self.x, self.y, self.FREE_MOVE_TILES)
           )
+
           if on_floor:
-            # ① ジャンプキーなら連続ジャンプへ
-            if is_jump_btn:
+            # ① ジャンプキー（または予約済みジャンプ）なら連続ジャンプへ（1回分消費）
+            if is_jump_btn or self.jump_buffered:
+              self.jump_buffered = False
               self.jump_frame = 0
               self.jump_timer = 0
+              self.jump_start_y = self.y  # ← ★ジャンプ開始時のY座標を保存
               if pyxel.btn(pyxel.KEY_LEFT) or pyxel.btn(pyxel.KEY_A) or pyxel.btn(pyxel.GAMEPAD1_BUTTON_DPAD_LEFT):
                 self.direction = "left"
                 self.jump_dir = -1
@@ -653,20 +666,21 @@ class App:
                 pass
               return
             # ② 方向キーが押されたら着地モーションを即キャンセルして通常移動・ハシゴ処理へ進む
-            elif any_dir_btn:
-              self.is_jumping = False
-              self.jump_frame = 0
-              self.skip_idle = True
+#            elif any_dir_btn:
+#              self.is_jumping = False
+#              self.jump_frame = 0
+#              self.skip_idle = True
 
         self.jump_timer += 1
         if self.jump_timer >= self.jump_speed:
           self.jump_timer = 0
           self.jump_frame += 1
 
-          # 14コマ目(index 13)まで再生し終わったらジャンプ終了
+# 14コマ目(index 13)まで再生し終わったらジャンプ終了
           if self.jump_frame >= 14:
             self.is_jumping = False
             self.jump_frame = 0
+            self.jump_buffered = False
             self.skip_idle = True
             return
 
@@ -690,12 +704,21 @@ class App:
                 self.y -= 1
               else:
                 break
+
           elif dy > 0:
             for _ in range(abs(dy)):
-              hit_solid = (self.y + 2 > 208 - self.height) or self.check_tile_collision(self.x, self.y + 2, self.SOLID_TILES)
-              # 自由移動エリアから跳んだ場合、元の高さ（足元が自由移動エリアに接地する位置）で着地
-              hit_free = self.check_tile_collision(self.x, self.y + 1, self.FREE_MOVE_TILES) and self.jump_frame >= 7
-              if hit_solid or hit_free:
+              hit_solid = (
+                  (self.y + 1 > 208 - self.height)
+                  or self.check_tile_collision(self.x, self.y + 1, self.SOLID_TILES)
+              )
+              # 自由移動エリアから跳んだ場合、元の高さ（jump_start_y）まで戻ってから着地
+              hit_free = (self.y >= self.jump_start_y) and self.check_tile_collision(self.x, self.y + 1, self.FREE_MOVE_TILES) and self.jump_frame >= 7
+              # 平地から跳んだ場合、開始時の高さ(jump_start_y)に到達したら着地
+              reached_start_y = (self.y >= self.jump_start_y) and (self.jump_frame >= 7)
+
+              if hit_solid or hit_free or reached_start_y:
+                if reached_start_y and not hit_solid:
+                  self.y = self.jump_start_y
                 # 地面に着地したら、即座に8コマ目（着地ショック吸収ポーズ）へ移行
                 if self.jump_frame < 8:
                   self.jump_frame = 8
@@ -709,8 +732,8 @@ class App:
             if not on_floor:
               # 地面に着くまで7コマ目（下降ポーズ）のまま真下へ落下する
               self.jump_frame = 7
-              self.y += 4
-
+              self.y += 1
+              
         # ジャンプ中は画面端制限だけかけて通常歩行・重力をスキップ
         self.x = max(0, min(self.x, 208 - self.width))
         self.y = max(0, min(self.y, 208 - self.height))
@@ -722,6 +745,7 @@ class App:
         self.is_jumping = True
         self.jump_frame = 0  # 0コマ目（踏ん張り1コマ目）からスタート
         self.jump_timer = 0
+        self.jump_start_y = self.y  # ← ★ジャンプ開始時のY座標を保存
         self.stair_top_hold = False
         # 現在の向きに応じてジャンプ方向を決定（上下を向いている場合は右向き基準）
         if self.direction == "left":
